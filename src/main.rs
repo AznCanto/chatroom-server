@@ -62,7 +62,7 @@ fn broadcast_joined(username: &str, members: &Members) {
         let mut writer = recipient.lock().unwrap();
 
         if let Err(error) = writer.write_all(message.as_bytes()) {
-            eprintln!("Error broadcasting LEFT: {}", error);
+            eprintln!("Error broadcasting JOINED: {}", error);
         }
     }
 }
@@ -178,6 +178,61 @@ fn broadcast_public(
         }
     }
 }
+
+
+fn send_private(
+    from: &str,
+    to: &str,
+    message: &str,
+    members: &Members,
+) -> u16 {
+    // 403 - Invalid recipient username
+    if to.is_empty()
+        || to.chars().count() > 16
+        || !to.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return 403;
+    }
+
+    // 500 - Message contains CR or LF
+    if message.contains('\r') || message.contains('\n') {
+        return 500;
+    }
+
+    // 402 - Message is too long
+    if message.chars().count() > 1000 {
+        return 402;
+    }
+
+    // Find the recipient
+    let recipient = {
+        let list = members.lock().unwrap();
+
+        list.iter()
+            .find(|member| member.username == to)
+            .map(|member| Arc::clone(&member.stream))
+    };
+
+    let recipient = match recipient {
+        Some(stream) => stream,
+        None => return 401,
+    };
+
+    // Send the private message
+    let response = format!(
+        "PRIVATE {} {}\r\n",
+        from, message
+    );
+
+    let mut stream = recipient.lock().unwrap();
+
+    if let Err(error) = stream.write_all(response.as_bytes()) {
+        eprintln!("Private message error: {}", error);
+    }
+
+    400
+}
+
 
 
 // Handle an individual client connection
@@ -310,6 +365,35 @@ fn handle_client(stream: TcpStream, members: Members) {
                     }
                 }
 
+                // PRIVATE command
+                else if command == "PRIVATE" || command.starts_with("PRIVATE ") {
+                    if let Some(username) = &current_user {
+                        let content = command
+                            .strip_prefix("PRIVATE ")
+                            .unwrap_or("");
+
+                        let (to, text) = match content.split_once(' ') {
+                            Some((to, text)) => (to, text),
+                            None => (content, ""),
+                        };
+
+                        let status = send_private(
+                            username,
+                            to,
+                            text,
+                            &members,
+                        );
+
+                        send_status(&writer, status);
+
+                        println!(
+                            "PRIVATE from {} to {}: {} (status {})",
+                            username, to, text, status
+                        );
+                    } else {
+                        println!("Client must JOIN before sending PRIVATE.");
+                    }
+                }
 
                 // EXIT command
                 else if command == "EXIT" {
