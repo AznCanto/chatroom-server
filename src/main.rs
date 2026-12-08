@@ -147,6 +147,39 @@ fn remove_member(username: &str, members: &Members) {
     print_members(members);
 }
 
+
+fn broadcast_public(
+    username: &str,
+    message: &str,
+    members: &Members,
+) {
+    let response = format!(
+        "PUBLIC {} {}\r\n",
+        username, message
+    );
+
+    // Get all connected clients
+    let recipients: Vec<Arc<Mutex<TcpStream>>> = {
+        let list = members.lock().unwrap();
+
+        list.iter()
+            .map(|member| Arc::clone(&member.stream))
+            .collect()
+    };
+
+    // Send to everyone, including the sender
+    for recipient in recipients {
+        let mut stream = recipient.lock().unwrap();
+
+        if let Err(error) =
+            stream.write_all(response.as_bytes())
+        {
+            eprintln!("Broadcast error: {}", error);
+        }
+    }
+}
+
+
 // Handle an individual client connection
 fn handle_client(stream: TcpStream, members: Members) {
     // Get client IP address and port
@@ -234,6 +267,50 @@ fn handle_client(stream: TcpStream, members: Members) {
                     }
                 }
 
+                // PUBLIC command
+                else if command == "PUBLIC" || command.starts_with("PUBLIC ") {
+
+                    // Only joined clients can send messages
+                    if let Some(username) = &current_user {
+
+                        // Get everything after "PUBLIC "
+                        let text = command
+                            .strip_prefix("PUBLIC ")
+                            .unwrap_or("");
+
+                        // Check for carriage return or line feed
+                        if text.contains('\r') || text.contains('\n') {
+                            send_status(&writer, 500);
+                        }
+
+                        // Check message length
+                        else if text.chars().count() > 1000 {
+                            send_status(&writer, 301);
+                        }
+
+                        // Message accepted
+                        else {
+                            send_status(&writer, 300);
+
+                            broadcast_public(
+                                username,
+                                text,
+                                &members,
+                            );
+
+                            println!(
+                                "{} sent: {}",
+                                username, text
+                            );
+                        }
+                    } else {
+                        println!("Client must JOIN before sending PUBLIC.");
+                        // Use the protocol's not-in-room status
+                        // when that section is available.
+                    }
+                }
+
+
                 // EXIT command
                 else if command == "EXIT" {
                     if let Some(username) = current_user.take() {
@@ -297,3 +374,5 @@ fn main() -> std::io::Result<()> {
 
     Ok(())
 }
+
+// nc -c 146.86.118.36 3500
